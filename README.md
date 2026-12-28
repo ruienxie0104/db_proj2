@@ -1,74 +1,163 @@
-# 第五組 Project 2｜社群互動查詢最佳化實驗紀錄
+# 第五組 Project 2｜社群問答平台的 PostgreSQL 查詢最佳化
 
-[正式報告 PDF（公開版）](report/第5組_Project2.pdf) · [實驗圖冊](figures/Project2.pdf) · [42 次量測數據](results/timings.csv) · [實驗 SQL](benchmark.sql)
+**[閱讀 10 頁報告](report/第5組_Project2.pdf)　·　[看實驗圖冊](figures/Project2.pdf)　·　[查原始計時](results/timings.csv)　·　[看 SQL](benchmark.sql)**
 
-我們做了三組實驗，分別處理會員歷史回答、最近留言和全站排行榜這三種查詢。最近留言因為索引順序剛好對上頁面排序，能提早停止；單次省下最多時間的則是排行榜，大約 59.6 毫秒。影片連結待補，公開版已移除組員姓名和學號。
+我們用 **144 萬筆真實社群互動**，測試三個常見功能能快多少。先讓查詢回傳相同的結果，再比較加索引或改寫 SQL 後的執行時間。三組查詢的完整輸出都已核對一致。
 
-![三組實驗的中位數比較，各組獨立刻度](figures/overview.png)
+| 使用者想做什麼？ | 我們改了什麼？ | 原始 → 最佳化（毫秒） | 每次省下 |
+|---|---|---:|---:|
+| [查自己的全部回答](#q1) | 按會員編號建立索引 | 9.511 → 0.459 | 9.052 ms |
+| [看最近 20 筆留言](#q2) | 讓索引順序符合顯示順序 | 11.615 → 0.006 | 11.609 ms |
+| [看全站活躍會員前 20 名](#q3) | 先算每人留言數，再合併資料 | 235.374 → 175.737 | 59.637 ms |
 
-## 專案導覽
+**哪個改善最大？** 如果看比例，最近留言的耗時減少了 99.95%，因為讀滿 20 筆就能停。如果看單次節省的時間，排行榜省下約 60 毫秒，相當於查五次最近留言省下的時間。實際要先改哪一項，還得看使用頻率。
 
-| 位置 | 內容 |
-| --- | --- |
-| [report](report/) | 十頁 A4 報告、離線 HTML 與公開版產生程式 |
-| [figures](figures/) | 總覽、三張比較圖、六張實測結果頁截圖及 PDF 圖冊 |
-| [raw](raw/) | 三份 Stanford 原始壓縮檔 |
-| [results](results/) | 48 份 JSON 計畫（含暖身）、六份結果 CSV、時間與校驗碼 |
-| [local.sh](local.sh) · [import.sql](import.sql) · [bench.py](bench.py) | 管理本機資料庫、匯入與自動化量測 |
-| [實驗包](project2-experiments.zip) · [圖表包](Project2-figures.zip) | 初次實驗的獨立下載版本，最新版說明以本頁為準 |
+> **組員先看這裡**  
+> 準備報告可直接看 PDF，不用安裝軟體、連學校資料庫或取得 Project 1 程式碼。公開版已移除姓名與學號，繳交時請使用組內具名版。**影片連結仍待補**，請將 8 分鐘內的說明影片上傳至 YouTube，確認連結可觀看後放入繳交版 PDF。
 
-## 資料來源
+## 我該從哪裡看？
 
-實驗跑在本機的 PostgreSQL 15.14 上，資料庫名稱 project2，獨立於學校的 group5_app，兩邊沒有共用資料。資料來自 [Stanford SNAP Super User](https://snap.stanford.edu/data/sx-superuser.html)，原始研究是 Paranjape、Benson、Leskovec（2017）的《Motifs in Temporal Networks》。原始檔放在 raw，校驗碼在 results/sha256.txt。
+| 想了解的內容 | 報告頁碼 | 對應資料 |
+|---|---|---|
+| 題目、資料來源、三張表如何關聯 | 1–2 | [資料說明](#data) |
+| 如何匯入、如何確保比較公平 | 3 | [匯入 SQL](import.sql) · [量測方法](#method) |
+| 三個實驗各改了什麼、為什麼變快 | 4–6 | [實驗一](#q1) · [實驗二](#q2) · [實驗三](#q3) |
+| 最佳化前後的 SQL、執行計畫與查詢結果 | 7–9 | [完整圖冊](figures/Project2.pdf) · [單張圖片](figures/) |
+| 怎麼解釋結果、有哪些限制 | 10 | [報告常見問題](#questions) |
+| 想在自己電腦上重跑 | — | [從零重建](#run) · [檔案對照](#files) |
 
-## 資料與匯入
+![三組查詢執行時間中位數，各組以原始時間為滿格](figures/overview.png)
 
-每列代表一次互動。src 是執行互動的會員，dst 是問題或回答的作者，兩個都是 integer，ts 是 Unix 秒數（bigint）。我們保留所有事件，沒有假設同一秒、同一對會員只會互動一次。這份資料沒有文章 ID，也沒有文字，所以無法推算單一文章收到幾則留言。
+每組橫條以該組原始耗時為滿格，長度只適合在同組內比較。第二組最佳化後的橫條短於一個像素，實測時間仍有 0.006 毫秒。
 
-|原始檔尾碼|資料表|事件|實際筆數|
+<a id="data"></a>
+## 從 Project 1 的社群情境到這次的資料
+
+Project 1 做的是社群討論與聊天室系統。這次沿用「會員發言和互動」的情境，改用 [Stanford SNAP 的 Super User 公開資料](https://snap.stanford.edu/data/sx-superuser.html)，獨立匯入本機 PostgreSQL。資料涵蓋 2008 年 8 月至 2016 年 3 月，沒有使用原系統的會員資料。
+
+假設小明回答小華的問題，小美又在小明的回答下留言。第一筆記在 `answers`，方向是小明 → 小華。第二筆記在 `answer_comments`，方向是小美 → 小明。每一列都代表一次互動。
+
+| 原始檔 | PostgreSQL 資料表 | 誰對誰互動 | 筆數 |
 |---|---|---|---:|
-|a2q|answers|回答問題|430,033|
-|c2q|question_comments|在問題下留言|479,067|
-|c2a|answer_comments|在回答下留言|534,239|
+| [a2q](raw/sx-superuser-a2q.txt.gz) | `answers` | 回答者 → 提問者 | 430,033 |
+| [c2q](raw/sx-superuser-c2q.txt.gz) | `question_comments` | 留言者 → 提問者 | 479,067 |
+| [c2a](raw/sx-superuser-c2a.txt.gz) | `answer_comments` | 留言者 → 回答作者 | 534,239 |
+| | **合計** | | **1,443,339** |
 
-import.sql 用 gzip 解壓縮，再讓 psql 的 copy 指令讀取空格分隔的資料，匯完檢查每張表的筆數，最後執行 ANALYZE。三張表合計 1,443,339 筆。
+三張表的 `src` 和 `dst` 都是整數會員 ID，分別代表發起互動的人、收到互動的作者。`ts` 是 Unix 時間戳，單位為秒，型別為 BIGINT。三欄皆不可為空。由於同一對會員在同一秒可能互動多次，保留所有列。
 
-## 實測
+資料沒有文章 ID 或內文，所以可以計算一位會員**回答了幾次**，無法確認他回答了幾個不同問題。排行榜也只能衡量活動量，不能反映回答品質。
 
-|查詢|原始中位數 ms|最佳化中位數 ms|原始時間 ÷ 最佳化時間|
-|---|---:|---:|---:|
-|會員 8672 歷史回答|9.511|0.459|20.72 倍|
-|會員 83283 最新 20 筆問題留言|11.615|0.006|約 1,936 倍|
-|同時有回答及留言的會員互動量前 20 名|235.374|175.737|1.34 倍|
+<a id="q1"></a>
+## 實驗一｜找出一位會員的所有回答
 
-1. **單欄 B-tree**。會員 8672 有 4,022 筆回答，約占全表 0.94%。在 answers(src) 加索引後，PostgreSQL 先用 Bitmap Index Scan 找到符合的列，再用 Bitmap Heap Scan 取資料。第一輪正式量測的共享緩衝區命中次數從 2,325 降到 1,493。比對結果時所有輸出都按相同欄位排序，這段排序不計入計時。
-2. **複合 B-tree**。原查詢掃描 479,067 筆，篩出 22,244 筆後排序取前 20 筆。索引 (src, ts DESC, dst) 同時配合會員篩選、時間排序和同秒時的排序。Index Only Scan 讀到 20 筆就停，不過第一輪仍回表檢查可見性 20 次。正式七次的耗時落在 0.005–0.009 ms，這麼短的時間很容易受量測誤差影響。這個倍數只適用於暖快取加上小筆數 LIMIT 的情況。
-3. **先彙總再 JOIN**。兩版都先計算每人的回答數，兩種留言用 UNION ALL 保留重複事件。原版把留言逐筆跟回答統計做 INNER JOIN，再依會員彙總。改寫版先把 1,013,306 筆留言彙總成 103,340 名會員，再跟回答統計合併。JOIN 輸出從 838,831 列降到 41,665 列，但兩版都還是得掃三張表，時間大約少 25.3%。兩版第一名都是 83283，回答 340 次、留言 26,656 次。只回答或只留言的人不列入排名。
+我們選了回答次數最多的會員 8672。他的 4,022 筆回答只占全表約 0.94%，適合觀察搜尋少數符合條件的紀錄時，索引能省下多少工作。
 
-## 實驗條件與檔案
+```sql
+SELECT src, dst, ts FROM answers WHERE src = 8672;
 
-每個版本先輸出結果，再暖身一次、正式量測七次。順序是先原始後最佳化，沒有隨機交錯。計時取 EXPLAIN (ANALYZE, BUFFERS, TIMING OFF, FORMAT JSON) 的 Execution Time，不含規劃、網路傳輸和建立索引的時間。JIT 和平行查詢都關掉，work_mem 設 64 MB。第三組兩版都保留前兩組建的索引。索引會額外佔用空間並增加寫入成本，這次沒有測寫入效能。
-
-- results/timings.csv 保存 42 次正式計時。JSON 檔尾碼 0 是暖身，1 到 7 是正式執行計畫。
-- results/q*_before.csv 和 q*_after.csv 是完整輸出，三組都逐檔比對過，結果相同。
-- benchmark.sql 是實際執行的 SQL，含 psql 指令。bench.py 負責產生並執行它、更新 results，以及重建兩個實驗索引。
-
-## 在本機查看
-
-在專案目錄執行下列指令。伺服器只用 .pg 內的私人 Unix socket，沒有開放 TCP。如果已經停了，先執行 ./local.sh start。執行期間不要移動目錄。
-
-```bash
-./local.sh sql -c 'SELECT count(*) FROM answers;'
-./local.sh sql
+-- 建立索引後，再執行上方相同的 SELECT
+CREATE INDEX p2_answers_src ON answers(src);
 ```
 
-輸入 `\q` 離開 psql。要重跑用 `python3 bench.py`，它會覆寫結果，請先備份。停止用 `./local.sh stop`。
+原版逐列掃描 430,033 筆回答，排除其中 426,011 筆。加上單欄 B-tree 索引後，PostgreSQL 先用 `Bitmap Index Scan` 找出符合條件的位置，再用 `Bitmap Heap Scan` 到資料頁讀取對象與時間。
 
-## 從 GitHub 或實驗包重建
+**耗時減少 95.17%。** 索引只存會員編號，仍要回表讀取其他欄位。若查詢涵蓋大半張表，這種做法未必划算。
 
-需要 PostgreSQL 15、Python 3 和 gzip。在全新 clone 的儲存庫或解壓後的目錄執行。local.sh 會優先找 Apple Silicon Homebrew 的 PostgreSQL 15。如果資料庫已經存在，不需要重新初始化。
+[前後比較](figures/q1_compare.png) · [原始計畫](figures/q1_before.png) · [最佳化計畫](figures/q1_after.png) · [完整輸出](results/q1_after.csv)
+
+<a id="q2"></a>
+## 實驗二｜只看最近 20 筆問題留言
+
+會員 83283 在問題下留下 22,244 筆留言，為全站最多。個人頁只要顯示最新 20 筆，時間相同時再按對方的會員編號排序。
+
+```sql
+SELECT src, dst, ts FROM question_comments
+WHERE src = 83283
+ORDER BY ts DESC, dst
+LIMIT 20;
+
+-- 複合索引依序對應會員、時間與同秒時的排序
+CREATE INDEX p2_comments_recent ON question_comments(src, ts DESC, dst);
+```
+
+原版掃描 479,067 列，再用 `top-N heapsort` 從符合條件的留言中挑出前 20 筆。複合索引讓資料庫直接按需要的順序讀取，執行計畫中的 Sort 因此消失。中位數輪次雖採用 `Index Only Scan`，仍回表 20 次確認資料可見性。
+
+**耗時減少 99.95%。** 關鍵在於排序與 LIMIT 搭配。若改成匯出這位會員的全部留言，就無法在第 20 筆停止。
+
+[前後比較](figures/q2_compare.png) · [原始計畫](figures/q2_before.png) · [最佳化計畫](figures/q2_after.png) · [完整輸出](results/q2_after.csv)
+
+<a id="q3"></a>
+## 實驗三｜計算全站活躍會員前 20 名
+
+只計入**回答過問題且留過言**的會員。每次回答或留言算一分，同分時依會員編號由小到大排序。兩種留言用 `UNION ALL` 合併，保留每次互動。
+
+| 處理步驟 | 原版 | 改寫版 |
+|---|---|---|
+| 回答紀錄 | 先算出 97,806 位會員的回答次數 | 相同 |
+| 留言紀錄 | 直接使用 1,013,306 筆留言 | 先彙總成 103,340 位會員的留言次數 |
+| INNER JOIN 輸出 | 838,831 列，還要按會員分組 | 41,665 列，每位符合資格的會員一列 |
+| 最後排名 | 依總分取前 20 名 | 相同 |
+
+<details>
+<summary>展開查看改寫後的完整 SQL</summary>
+
+```sql
+WITH a AS (
+  SELECT src, count(*) AS n FROM answers GROUP BY src
+), c AS (
+  SELECT src FROM question_comments
+  UNION ALL
+  SELECT src FROM answer_comments
+)
+SELECT src, a.n AS answers, b.n AS comments, a.n + b.n AS total
+FROM a
+JOIN (SELECT src, count(*) AS n FROM c GROUP BY src) b USING (src)
+ORDER BY total DESC, src
+LIMIT 20;
+```
+
+</details>
+
+**耗時減少 25.34%。** JOIN 的中間結果縮小約 95%，但兩版仍須讀取三張表。兩版第一名都是會員 83283，回答 340 次、留言 26,656 次，合計 26,996 次。
+
+[前後比較](figures/q3_compare.png) · [原始計畫](figures/q3_before.png) · [最佳化計畫](figures/q3_after.png) · [完整排行榜前 20 名](results/q3_after.csv)
+
+<a id="method"></a>
+## 如何量測與核對結果？
+
+- **環境**　PostgreSQL 15.14，`work_mem = 64MB`，停用 JIT 與平行查詢。第三組兩版均保留前兩組的索引。
+- **順序**　每組先跑原版，再跑最佳化版。各版先匯出結果、暖身一次，再正式執行七次。總共 3 × 2 × 7 = 42 次正式量測。
+- **計時**　取 `EXPLAIN (ANALYZE, BUFFERS, TIMING OFF, FORMAT JSON)` 的 Execution Time。將七次耗時從小到大排列，取第四個值。時間不含查詢規劃、建索引、網路傳輸和網頁顯示。
+- **正確性**　逐檔比對最佳化前後的 CSV，三組皆相同。第一組沒有指定順序，另行排序後比對，這段排序不計入耗時。
+
+想驗證某個數字，可以從 [timings.csv](results/timings.csv) 的 `q1_after` 找到中位數 0.459 ms，再開啟[第五輪 JSON](results/q1_after_5.json)，搜尋 `Execution Time`。各 JSON 尾碼 `_0` 代表暖身，`_1` 到 `_7` 才是正式量測。
+
+<a id="questions"></a>
+## 報告時可能被問到的問題
+
+**第二組快了約 1,936 倍，網站也會快這麼多嗎？**  
+不能這樣推算。最佳化後的七次執行只花 5–9 微秒，微小波動就會影響倍數。這次資料已在快取中，且只取 20 筆，也沒有量測網路與畫面載入時間。
+
+**第三組兩版耗時有重疊，怎麼判斷改善？**  
+改寫後七次中有六次比原版最快的 213.094 ms 還短，中位數也下降 25.34%。這支持本次環境下有改善。想確認穩定性，可以增加次數，交錯執行兩版，減少固定順序的影響。
+
+**為什麼不把所有欄位都加上索引？**  
+索引占空間，新增或修改資料時也要維護。這次只測讀取，而且挑了特別活躍的會員。若要決定正式系統的索引配置，還應測一般會員、不同 LIMIT、寫入成本及多人並行的情況。
+
+<a id="run"></a>
+## 想自己重跑實驗
+
+<details>
+<summary>第一次執行：下載、建立本機資料庫、匯入與量測</summary>
+
+以下使用 macOS 終端機，需要 Git、Bash、PostgreSQL 15、Python 3、gzip 和 shasum。程式會優先使用 Apple Silicon Homebrew 的 PostgreSQL 15，其餘環境請確認 PATH 可找到 `initdb`、`pg_ctl`、`createdb` 和 `psql`。
+
+建議使用全新目錄。重跑會更新 `benchmark.sql` 和 `results/`，並重建兩個實驗索引。GitHub 上的原始紀錄可供比對。
 
 ```bash
+git clone https://github.com/ruienxie0104/db_proj2.git
+cd db_proj2
 chmod +x local.sh
 shasum -a 256 -c results/sha256.txt
 ./local.sh init
@@ -76,9 +165,39 @@ shasum -a 256 -c results/sha256.txt
 python3 bench.py
 ```
 
-## 重新產生圖表與公開版報告
+校驗時三個檔案都應顯示 OK。匯入腳本透過 gzip 解壓，再用 psql 的 `\copy` 匯入，逐表核對筆數並執行 ANALYZE。匯入完成後可以檢查總筆數，預期為 1,443,339。
 
-只是要看 PDF 的話不需要安裝這些工具。下面的指令在專案根目錄執行，需要 Python 3、Node.js、Playwright 和 Google Chrome。原本的排版用的是 macOS 的蘋方繁體和 Menlo。
+```bash
+./local.sh sql -c 'SELECT (SELECT count(*) FROM answers) + (SELECT count(*) FROM question_comments) + (SELECT count(*) FROM answer_comments) AS total;'
+```
+
+資料庫名為 `project2`，透過專案內 `.pg/` 的 Unix socket 連線，未開放 TCP。請勿在資料庫運行時移動專案目錄。若用 Windows，請在支援 Bash 與 Unix socket 的環境操作，例如 WSL，並備妥上述工具。
+
+</details>
+
+<details>
+<summary>已經匯入過：啟動、查詢、重跑與關閉</summary>
+
+只在伺服器已停止時執行 `./local.sh start`。不必再次 init 或匯入。若遇到「relation already exists」，先查看現有的表。
+
+```bash
+./local.sh sql -c '\dt'
+./local.sh sql
+```
+
+在 psql 貼上實驗中的 SELECT 即可查看輸出。已跑過 `bench.py` 時索引已存在，不需再貼 CREATE INDEX。輸入 `\q` 離開 psql，回到終端機後可執行以下命令。
+
+```bash
+python3 bench.py
+./local.sh stop
+```
+
+</details>
+
+<details>
+<summary>重新製作圖表、PDF 與更新影片連結</summary>
+
+除了 Python 3，還需要 Node.js、Playwright 及 Google Chrome。原版使用 macOS 的蘋方繁體與 Menlo 字型。從儲存庫根目錄依序執行。
 
 ```bash
 npm install --no-save --package-lock=false playwright
@@ -88,6 +207,26 @@ python3 report/build.py
 node report/render.cjs
 ```
 
-建立報告時可以在 `python3 report/build.py` 後面加上 YouTube 網址。報告記錄的是第一次實測的結果，如果換環境重跑，正文的數值和結論要一起更新。截圖是把實測輸出整理成結果頁之後再擷取的。
+若要加入影片，請在 `python3 report/build.py` 後加上以引號包住的 YouTube 網址，再執行最後一行。此處產生的是**匿名公開版**。更新前請確認影片適合公開分享。
 
-AI 協助的範圍包括選擇資料、設計實驗、撰寫程式、執行量測、整理分析、製作圖表以及報告排版。
+圖表與報告包含首次實驗的固定說明。換環境重跑後，請同步核對圖表註解、執行計畫、正文數字和結論。實驗畫面由真實 JSON 與 CSV 整理成結果頁後擷取。
+
+</details>
+
+<a id="files"></a>
+## 檔案對照
+
+| 位置 | 內容 |
+|---|---|
+| [report/](report/) | 公開報告、可離線閱讀的 HTML、產生報告的程式 |
+| [figures/](figures/) | 10 張 PNG、圖冊 PDF、結果頁 HTML |
+| [raw/](raw/) · [校驗碼](results/sha256.txt) | Stanford 原始資料與 SHA-256 |
+| [results/](results/) | 六份查詢輸出、48 份執行計畫（含暖身）及計時表 |
+| [local.sh](local.sh) · [import.sql](import.sql) | 管理本機 PostgreSQL、建表與匯入 |
+| [bench.py](bench.py) · [benchmark.sql](benchmark.sql) | 自動執行量測、核對兩版輸出、保存執行計畫 |
+| [figures.py](figures.py) · [render.cjs](render.cjs) | 從結果產生圖表與圖冊 |
+| [實驗包](project2-experiments.zip) · [圖表包](Project2-figures.zip) | 初次實驗的獨立下載版本。最新內容請以儲存庫主分支為準 |
+
+**資料引用**　[Stanford SNAP, Super User temporal network](https://snap.stanford.edu/data/sx-superuser.html)。Paranjape, A., Benson, A. R., & Leskovec, J. (2017). *Motifs in Temporal Networks*. WSDM.
+
+**AI 使用說明**　使用 ChatGPT／Codex 協助選擇資料、設計實驗、撰寫及執行程式、核對結果、分析執行計畫、製作圖表、撰寫及潤飾報告。
