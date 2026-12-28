@@ -1,0 +1,7 @@
+case,1,2,3,4,5,6,7,median_ms,plan
+q1_before,9.458,9.657,9.84,9.5,9.505,9.553,9.511,9.511,Seq Scan()
+q1_after,0.549,0.574,0.449,0.412,0.459,0.434,0.466,0.459,Bitmap Heap Scan(Bitmap Index Scan())
+q2_before,11.654,11.615,11.741,11.689,11.561,11.546,11.49,11.615,Limit(Sort(Seq Scan()))
+q2_after,0.009,0.006,0.006,0.005,0.005,0.005,0.006,0.006,Limit(Index Only Scan())
+q3_before,249.215,234.921,227.791,235.374,292.909,257.158,213.094,235.374,"Limit(Sort(Aggregate(Hash Join(Append(Seq Scan(),Seq Scan()),Hash(Aggregate(Seq Scan()))))))"
+q3_after,194.282,229.426,172.706,165.523,202.717,165.715,175.737,175.737,"Limit(Sort(Hash Join(Aggregate(Seq Scan()),Hash(Subquery Scan(Aggregate(Append(Seq Scan(),Seq Scan())))))))"

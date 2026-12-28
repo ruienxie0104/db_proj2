@@ -1,0 +1,73 @@
+[
+  {
+    "Plan": {
+      "Node Type": "Bitmap Heap Scan",
+      "Parallel Aware": false,
+      "Async Capable": false,
+      "Relation Name": "answers",
+      "Alias": "answers",
+      "Startup Cost": 58.41,
+      "Total Cost": 2469.56,
+      "Plan Rows": 4386,
+      "Plan Width": 16,
+      "Actual Rows": 4022,
+      "Actual Loops": 1,
+      "Recheck Cond": "(src = 8672)",
+      "Rows Removed by Index Recheck": 0,
+      "Exact Heap Blocks": 1486,
+      "Lossy Heap Blocks": 0,
+      "Shared Hit Blocks": 1493,
+      "Shared Read Blocks": 0,
+      "Shared Dirtied Blocks": 0,
+      "Shared Written Blocks": 0,
+      "Local Hit Blocks": 0,
+      "Local Read Blocks": 0,
+      "Local Dirtied Blocks": 0,
+      "Local Written Blocks": 0,
+      "Temp Read Blocks": 0,
+      "Temp Written Blocks": 0,
+      "Plans": [
+        {
+          "Node Type": "Bitmap Index Scan",
+          "Parent Relationship": "Outer",
+          "Parallel Aware": false,
+          "Async Capable": false,
+          "Index Name": "p2_answers_src",
+          "Startup Cost": 0.00,
+          "Total Cost": 57.32,
+          "Plan Rows": 4386,
+          "Plan Width": 0,
+          "Actual Rows": 4022,
+          "Actual Loops": 1,
+          "Index Cond": "(src = 8672)",
+          "Shared Hit Blocks": 7,
+          "Shared Read Blocks": 0,
+          "Shared Dirtied Blocks": 0,
+          "Shared Written Blocks": 0,
+          "Local Hit Blocks": 0,
+          "Local Read Blocks": 0,
+          "Local Dirtied Blocks": 0,
+          "Local Written Blocks": 0,
+          "Temp Read Blocks": 0,
+          "Temp Written Blocks": 0
+        }
+      ]
+    },
+    "Planning": {
+      "Shared Hit Blocks": 0,
+      "Shared Read Blocks": 0,
+      "Shared Dirtied Blocks": 0,
+      "Shared Written Blocks": 0,
+      "Local Hit Blocks": 0,
+      "Local Read Blocks": 0,
+      "Local Dirtied Blocks": 0,
+      "Local Written Blocks": 0,
+      "Temp Read Blocks": 0,
+      "Temp Written Blocks": 0
+    },
+    "Planning Time": 0.008,
+    "Triggers": [
+    ],
+    "Execution Time": 0.449
+  }
+]

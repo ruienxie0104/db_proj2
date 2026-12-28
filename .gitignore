@@ -1,0 +1,12 @@
+.pg/
+__pycache__/
+.DS_Store
+.env
+.env.*
+node_modules/
+*.pyc
+# 本機繳交版含組員資料，公開版在 report/
+/report.py
+/report.html
+/report.cjs
+/第5組_Project2.pdf
