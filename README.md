@@ -1,6 +1,6 @@
 # 第五組 Project 2｜社群問答平台的 PostgreSQL 查詢最佳化
 
-**[閱讀 10 頁報告](report/第5組_Project2.pdf)　·　[看實驗圖冊](figures/Project2.pdf)　·　[查原始計時](results/timings.csv)　·　[看 SQL](benchmark.sql)**
+**[閱讀 14 頁報告](report/第5組_Project2.pdf)　·　[看實驗圖冊](figures/Project2.pdf)　·　[首批計時](results/timings.csv)　·　[四種排行榜策略](#mv)　·　[下載完整專案](Project2-MV.zip)**
 
 我們用 **144 萬筆真實社群互動**，測試三個常見功能能快多少。先讓查詢回傳相同的結果，再比較加索引或改寫 SQL 後的執行時間。三組查詢的完整輸出都已核對一致。
 
@@ -10,9 +10,14 @@
 | [看最近 20 筆留言](#q2) | 讓索引順序符合顯示順序 | 11.615 → 0.006 | 11.609 ms |
 | [看全站活躍會員前 20 名](#q3) | 先算每人留言數，再合併資料 | 235.374 → 175.737 | 59.637 ms |
 
-**哪個改善最大？** 如果看比例，最近留言的耗時減少了 99.95%，因為讀滿 20 筆就能停。如果看單次節省的時間，排行榜省下約 60 毫秒，相當於查五次最近留言省下的時間。實際要先改哪一項，還得看使用頻率。
+**[實驗三延伸：排行榜要不要預先計算？](#mv)**　同批重測中，即時計算需 144.571 ms，讀取加索引的實體化檢視表只需 0.004 ms，但刷新一次需 164.466 ms。若允許資料延遲，在本次條件下，每次刷新後至少讀兩次才划算。
 
-> **組員先看這裡**  
+[四版比較圖](figures/mv_compare.png) · [延伸 28 次量測](results/mv/times.csv)
+
+**首批即時查詢哪個改善最大？** 如果看比例，最近留言的耗時減少了 99.95%，因為讀滿 20 筆就能停。如果看單次節省的時間，排行榜省下約 60 毫秒，相當於查五次最近留言省下的時間。實際要先改哪一項，還得看使用頻率。
+
+> **組員先看這裡**
+
 > 準備報告可直接看 PDF，不用安裝軟體、連學校資料庫或取得 Project 1 程式碼。公開版已移除姓名與學號，繳交時請使用組內具名版。**影片連結仍待補**，請將 8 分鐘內的說明影片上傳至 YouTube，確認連結可觀看後放入繳交版 PDF。
 
 ## 我該從哪裡看？
@@ -23,7 +28,8 @@
 | 如何匯入、如何確保比較公平 | 3 | [匯入 SQL](import.sql) · [量測方法](#method) |
 | 三個實驗各改了什麼、為什麼變快 | 4–6 | [實驗一](#q1) · [實驗二](#q2) · [實驗三](#q3) |
 | 最佳化前後的 SQL、執行計畫與查詢結果 | 7–9 | [完整圖冊](figures/Project2.pdf) · [單張圖片](figures/) |
-| 怎麼解釋結果、有哪些限制 | 10 | [報告常見問題](#questions) |
+| 實體化檢視表與更新成本 | 10–13 | [延伸實驗](#mv) |
+| 怎麼解釋結果、有哪些限制 | 14 | [報告常見問題](#questions) |
 | 想在自己電腦上重跑 | — | [從零重建](#run) · [檔案對照](#files) |
 
 ![三組查詢執行時間中位數，各組以原始時間為滿格](figures/overview.png)
@@ -123,8 +129,30 @@ LIMIT 20;
 
 [前後比較](figures/q3_compare.png) · [原始計畫](figures/q3_before.png) · [最佳化計畫](figures/q3_after.png) · [完整排行榜前 20 名](results/q3_after.csv)
 
+<a id="mv"></a>
+## 實驗三延伸｜先算好排行榜，什麼時候才划算？
+
+[四版比較圖](figures/mv_compare.png) · [查詢時間](results/mv/times.csv) · [建置與刷新](results/mv/costs.csv) · [儲存空間](results/mv/checks.csv) · [完整 SQL](mv.sql)
+
+這次在同一個交易內依序重測 A、B、C、D，使用同一份資料快照。每版暖身一次、正式跑七次，共新增 28 次量測。為避免混用不同批次的時間，請以本表的 A、B 比較 C、D。點選策略可看該版執行畫面。
+
+|策略|查詢中位數|刷新中位數|額外總空間|
+|---|---:|---:|---:|
+|[A 原始 JOIN](figures/mv_A.png)|189.181 ms|不需要|無持久化結果|
+|[B 提前彙總](figures/mv_B.png)|144.571 ms|不需要|無持久化結果|
+|[C Materialized View](figures/mv_C.png)|1.495 ms|161.027 ms|2.40 MiB|
+|[D Materialized View 加索引](figures/mv_D.png)|0.004 ms|164.466 ms|3.67 MiB|
+
+C 將 B 的完整統計存成 41,665 列，建置一次花 136.686 ms。D 再花 21.591 ms 建立排序索引，取滿 20 名便停止。四版輸出與首批的前 20 名逐位元組相同。D 的純查詢只花 3–5 微秒，不能當作使用者等待時間。
+
+**刷新有成本。** 以中位數估算，檢視表建好後每個週期查一次，D 含刷新共 164.470 ms，比 B 慢。查兩次則為 164.474 ms，低於 B 的 289.142 ms。這是單機暖快取下的估算，未包含建置和鎖定等待。
+
+**結果會過期。** 測試新增一筆留言後，[即時總分](results/mv/live.txt)變成 26,997，[尚未刷新](results/mv/stale.txt)仍是 26,996，[完整刷新後](results/mv/fresh.txt)才追上。需要最新資料時選 B，允許延遲且重複讀取時再考慮 D。
+
+**重跑方式**　先依下方步驟啟動資料庫、匯入並執行 `python3 bench.py`，再執行 [`python3 mv.py`](mv.py)。這會覆寫 `results/mv/`，保留原始三組結果。測試交易最後回滾，不永久建立檢視表，也不保留模擬留言。重跑後需同步更新報告與圖表中的固定敘述。
+
 <a id="method"></a>
-## 如何量測與核對結果？
+## 首批實驗如何量測與核對結果？
 
 - **環境**　PostgreSQL 15.14，`work_mem = 64MB`，停用 JIT 與平行查詢。第三組兩版均保留前兩組的索引。
 - **順序**　每組先跑原版，再跑最佳化版。各版先匯出結果、暖身一次，再正式執行七次。總共 3 × 2 × 7 = 42 次正式量測。
@@ -136,13 +164,16 @@ LIMIT 20;
 <a id="questions"></a>
 ## 報告時可能被問到的問題
 
-**第二組快了約 1,936 倍，網站也會快這麼多嗎？**  
+**第二組快了約 1,936 倍，網站也會快這麼多嗎？**
+
 不能這樣推算。最佳化後的七次執行只花 5–9 微秒，微小波動就會影響倍數。這次資料已在快取中，且只取 20 筆，也沒有量測網路與畫面載入時間。
 
-**第三組兩版耗時有重疊，怎麼判斷改善？**  
+**第三組兩版耗時有重疊，怎麼判斷改善？**
+
 改寫後七次中有六次比原版最快的 213.094 ms 還短，中位數也下降 25.34%。這支持本次環境下有改善。想確認穩定性，可以增加次數，交錯執行兩版，減少固定順序的影響。
 
-**為什麼不把所有欄位都加上索引？**  
+**為什麼不把所有欄位都加上索引？**
+
 索引占空間，新增或修改資料時也要維護。這次只測讀取，而且挑了特別活躍的會員。若要決定正式系統的索引配置，還應測一般會員、不同 LIMIT、寫入成本及多人並行的情況。
 
 <a id="run"></a>
@@ -163,6 +194,7 @@ shasum -a 256 -c results/sha256.txt
 ./local.sh init
 ./local.sh sql -f import.sql
 python3 bench.py
+python3 mv.py
 ```
 
 校驗時三個檔案都應顯示 OK。匯入腳本透過 gzip 解壓，再用 psql 的 `\copy` 匯入，逐表核對筆數並執行 ANALYZE。匯入完成後可以檢查總筆數，預期為 1,443,339。
@@ -189,6 +221,7 @@ python3 bench.py
 
 ```bash
 python3 bench.py
+python3 mv.py
 ./local.sh stop
 ```
 
@@ -219,13 +252,14 @@ node report/render.cjs
 | 位置 | 內容 |
 |---|---|
 | [report/](report/) | 公開報告、可離線閱讀的 HTML、產生報告的程式 |
-| [figures/](figures/) | 10 張 PNG、圖冊 PDF、結果頁 HTML |
+| [figures/](figures/) | 15 張 PNG、圖冊 PDF、結果頁 HTML |
 | [raw/](raw/) · [校驗碼](results/sha256.txt) | Stanford 原始資料與 SHA-256 |
-| [results/](results/) | 六份查詢輸出、48 份執行計畫（含暖身）及計時表 |
+| [results/](results/) | 10 份查詢輸出、80 份執行計畫（70 次正式量測、10 次暖身）及計時表 |
 | [local.sh](local.sh) · [import.sql](import.sql) | 管理本機 PostgreSQL、建表與匯入 |
 | [bench.py](bench.py) · [benchmark.sql](benchmark.sql) | 自動執行量測、核對兩版輸出、保存執行計畫 |
+| [mv.py](mv.py) · [mv.sql](mv.sql) | 同批次比較四種策略、測試刷新成本與資料一致性 |
 | [figures.py](figures.py) · [render.cjs](render.cjs) | 從結果產生圖表與圖冊 |
-| [實驗包](project2-experiments.zip) · [圖表包](Project2-figures.zip) | 初次實驗的獨立下載版本。最新內容請以儲存庫主分支為準 |
+| [實驗包](project2-experiments.zip) · [圖表包](Project2-figures.zip) | 分開下載實驗程式與資料，或圖表與量測結果。兩包都包含實驗三延伸內容 |
 
 **資料引用**　[Stanford SNAP, Super User temporal network](https://snap.stanford.edu/data/sx-superuser.html)。Paranjape, A., Benson, A. R., & Leskovec, J. (2017). *Motifs in Temporal Networks*. WSDM.
 
